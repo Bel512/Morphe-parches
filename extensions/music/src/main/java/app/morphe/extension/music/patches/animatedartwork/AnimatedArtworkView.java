@@ -20,6 +20,8 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.view.Surface;
 import android.view.TextureView;
@@ -36,6 +38,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
@@ -50,6 +53,7 @@ final class AnimatedArtworkView extends TextureView
 
     private static final int PLAYER_PAGE_ID = ResourceUtils.getIdentifier(ResourceType.ID, "player_page");
     private static final int MINI_PLAYER_ID = ResourceUtils.getIdentifier(ResourceType.ID, "mini_player");
+    private static final int ACTION_BAR_ID = ResourceUtils.getIdentifier(ResourceType.ID, "video_action_bar");
 
     /**
      * The miniplayer fades in while the player collapses. From this alpha on, the player is
@@ -104,6 +108,10 @@ final class AnimatedArtworkView extends TextureView
     private final boolean playerBackground;
     @Nullable
     private PlayerBackgroundScrimView playerBackgroundScrim;
+    @Nullable
+    private ViewGroup styledActionBar;
+    @Nullable
+    private Drawable originalActionBarBackground;
 
     // Player background only.
     @Nullable
@@ -188,6 +196,7 @@ final class AnimatedArtworkView extends TextureView
             parent.removeView(this);
         }
         if (playerBackground) {
+            restoreActionBarBackground();
             setParentClipping(true);
             setThumbnailImageAlpha(IMAGE_ALPHA_OPAQUE);
         }
@@ -220,6 +229,7 @@ final class AnimatedArtworkView extends TextureView
     @Override
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnPreDrawListener(this);
+        if (playerBackground) restoreActionBarBackground();
         super.onDetachedFromWindow();
     }
 
@@ -251,11 +261,50 @@ final class AnimatedArtworkView extends TextureView
                 // Keep the player artwork until the first frame, then show only the video.
                 setThumbnailImageAlpha(shown && rendering ? IMAGE_ALPHA_TRANSPARENT : IMAGE_ALPHA_OPAQUE);
                 updateScrimBounds(shown && rendering, alpha);
+                updateActionBarBackground(shown && rendering
+                        && AnimatedArtworkPatch.isSpotifyCanvasActive()
+                        && Settings.IMPROVED_ACTION_BUTTONS.get());
             }
         } catch (Exception ex) {
             Logger.printException(() -> "onPreDraw failure", ex);
         }
         return true;
+    }
+
+    /** Adds a frosted-glass style backing to the action row while Spotify Canvas is visible. */
+    private void updateActionBarBackground(boolean enabled) {
+        ViewGroup page = playerPage;
+        View actionBarView = page == null || ACTION_BAR_ID == 0 ? null : page.findViewById(ACTION_BAR_ID);
+        if (actionBarView == null && ACTION_BAR_ID != 0) {
+            actionBarView = getRootView().findViewById(ACTION_BAR_ID);
+        }
+        ViewGroup actionBar = actionBarView instanceof ViewGroup group ? group : null;
+
+        if (styledActionBar != actionBar) restoreActionBarBackground();
+        if (!enabled || actionBar == null) {
+            restoreActionBarBackground();
+            return;
+        }
+        if (styledActionBar == actionBar) return;
+
+        styledActionBar = actionBar;
+        originalActionBarBackground = actionBar.getBackground();
+
+        float density = getResources().getDisplayMetrics().density;
+        GradientDrawable glass = new GradientDrawable();
+        glass.setShape(GradientDrawable.RECTANGLE);
+        glass.setColor(0xAA101010);
+        glass.setCornerRadius(1000f * density);
+        glass.setStroke(Math.max(1, Math.round(density)), 0x66FFFFFF);
+        actionBar.setBackground(glass);
+    }
+
+    private void restoreActionBarBackground() {
+        ViewGroup actionBar = styledActionBar;
+        if (actionBar == null) return;
+        actionBar.setBackground(originalActionBarBackground);
+        styledActionBar = null;
+        originalActionBarBackground = null;
     }
 
     /** Keeps the transparent edge-darkening layer aligned with the Canvas video. */
