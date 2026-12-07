@@ -552,7 +552,7 @@ Pour que le scrobbling continue à se synchroniser pendant la lecture en arrièr
   <string name="morphe_music_soundproof_sheet_source">Votes de la communauté provenant de la base de données SoundProof</string>
   <string name="morphe_music_soundproof_sheet_vote_human">Humain</string>
   <string name="morphe_music_soundproof_sheet_vote_ai">IA</string>
-  <string name="morphe_music_soundproof_sheet_never_skip_artist">Ne jamais ignorer cet artiste</string>
+  <string name="morphe_music_soundproof_sheet_never_skip_artist">Ne jamais passer cet artiste</string>
   <string name="morphe_music_soundproof_sheet_voting_locked">Le vote est clos : un modérateur SoundProof a vérifié cet artiste</string>
   <string name="morphe_music_soundproof_sheet_live_failed">Impossible de contacter SoundProof. Les votes proviennent de la base de données quotidienne et le vote est indisponible.</string>
   <string name="morphe_music_soundproof_vote_failed_toast">Échec du vote SoundProof</string>
