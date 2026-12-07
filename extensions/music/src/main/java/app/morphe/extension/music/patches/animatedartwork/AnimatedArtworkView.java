@@ -13,15 +13,19 @@
 package app.morphe.extension.music.patches.animatedartwork;
 
 import android.annotation.SuppressLint;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaPlayer;
 import android.view.Surface;
 import android.view.TextureView;
@@ -36,12 +40,15 @@ import androidx.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
+import app.morphe.extension.shared.ui.glass.GlassCapsuleDrawable;
 
 /**
  * Plays an artwork video in a loop over the player artwork, or as the background of the full
@@ -96,6 +103,24 @@ final class AnimatedArtworkView extends TextureView
         }
     }
 
+    private static final class ActionButtonGlassHost implements GlassCapsuleDrawable.Host {
+        @Override
+        public void getCapsule(Rect bounds, RectF capsule) {
+            capsule.set(bounds);
+        }
+
+        @Nullable
+        @Override
+        public View getSelectedTabView() {
+            return null;
+        }
+
+        @Override
+        public boolean isOverVideo() {
+            return true;
+        }
+    }
+
     private record ClipState(ViewGroup group, boolean clipChildren, boolean clipToPadding,
                              boolean clipToOutline) {
     }
@@ -108,10 +133,7 @@ final class AnimatedArtworkView extends TextureView
     private final boolean playerBackground;
     @Nullable
     private PlayerBackgroundScrimView playerBackgroundScrim;
-    @Nullable
-    private ViewGroup styledActionBar;
-    @Nullable
-    private Drawable originalActionBarBackground;
+    private final Map<View, Drawable> originalActionButtonBackgrounds = new IdentityHashMap<>();
 
     // Player background only.
     @Nullable
@@ -196,7 +218,7 @@ final class AnimatedArtworkView extends TextureView
             parent.removeView(this);
         }
         if (playerBackground) {
-            restoreActionBarBackground();
+            restoreActionButtonBackgrounds();
             setParentClipping(true);
             setThumbnailImageAlpha(IMAGE_ALPHA_OPAQUE);
         }
@@ -229,7 +251,7 @@ final class AnimatedArtworkView extends TextureView
     @Override
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnPreDrawListener(this);
-        if (playerBackground) restoreActionBarBackground();
+        if (playerBackground) restoreActionButtonBackgrounds();
         super.onDetachedFromWindow();
     }
 
@@ -261,7 +283,7 @@ final class AnimatedArtworkView extends TextureView
                 // Keep the player artwork until the first frame, then show only the video.
                 setThumbnailImageAlpha(shown && rendering ? IMAGE_ALPHA_TRANSPARENT : IMAGE_ALPHA_OPAQUE);
                 updateScrimBounds(shown && rendering, alpha);
-                updateActionBarBackground(shown && rendering
+                updateActionButtonBackgrounds(shown && rendering
                         && AnimatedArtworkPatch.isSpotifyCanvasActive()
                         && Settings.IMPROVED_ACTION_BUTTONS.get());
             }
@@ -271,40 +293,98 @@ final class AnimatedArtworkView extends TextureView
         return true;
     }
 
-    /** Adds a frosted-glass style backing to the action row while Spotify Canvas is visible. */
-    private void updateActionBarBackground(boolean enabled) {
+    /** Adds separate frosted-glass backgrounds to the clickable action buttons. */
+    private void updateActionButtonBackgrounds(boolean enabled) {
         ViewGroup page = playerPage;
         View actionBarView = page == null || ACTION_BAR_ID == 0 ? null : page.findViewById(ACTION_BAR_ID);
         if (actionBarView == null && ACTION_BAR_ID != 0) {
             actionBarView = getRootView().findViewById(ACTION_BAR_ID);
         }
         ViewGroup actionBar = actionBarView instanceof ViewGroup group ? group : null;
-
-        if (styledActionBar != actionBar) restoreActionBarBackground();
         if (!enabled || actionBar == null) {
-            restoreActionBarBackground();
+            restoreActionButtonBackgrounds();
             return;
         }
-        if (styledActionBar == actionBar) return;
 
-        styledActionBar = actionBar;
-        originalActionBarBackground = actionBar.getBackground();
+        ViewGroup itemsHost = findActionBarItemsHost(actionBar);
+        if (itemsHost == null) {
+            restoreActionButtonBackgrounds();
+            return;
+        }
 
-        float density = getResources().getDisplayMetrics().density;
-        GradientDrawable glass = new GradientDrawable();
-        glass.setShape(GradientDrawable.RECTANGLE);
-        glass.setColor(0xAA101010);
-        glass.setCornerRadius(1000f * density);
-        glass.setStroke(Math.max(1, Math.round(density)), 0x66FFFFFF);
-        actionBar.setBackground(glass);
+        List<View> buttons = new ArrayList<>();
+        collectClickableLeaves(itemsHost, buttons);
+        for (View previous : new ArrayList<>(originalActionButtonBackgrounds.keySet())) {
+            if (!buttons.contains(previous)) restoreActionButtonBackground(previous);
+        }
+        for (View button : buttons) {
+            if (!originalActionButtonBackgrounds.containsKey(button)) {
+                originalActionButtonBackgrounds.put(button, button.getBackground());
+                button.setBackground(createActionButtonGlass(button));
+            }
+        }
     }
 
-    private void restoreActionBarBackground() {
-        ViewGroup actionBar = styledActionBar;
-        if (actionBar == null) return;
-        actionBar.setBackground(originalActionBarBackground);
-        styledActionBar = null;
-        originalActionBarBackground = null;
+    @Nullable
+    private static ViewGroup findActionBarItemsHost(View view) {
+        if (!(view instanceof ViewGroup group)) return null;
+        if (group.getChildCount() >= 2 && findFirstClickable(group.getChildAt(0)) != null
+                && findFirstClickable(group.getChildAt(1)) != null) {
+            return group;
+        }
+        for (int i = 0; i < group.getChildCount(); i++) {
+            ViewGroup found = findActionBarItemsHost(group.getChildAt(i));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    @Nullable
+    private static View findFirstClickable(View view) {
+        if (view.isClickable() && view.getVisibility() == VISIBLE) return view;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findFirstClickable(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void collectClickableLeaves(View view, List<View> buttons) {
+        int descendantsBefore = buttons.size();
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectClickableLeaves(group.getChildAt(i), buttons);
+            }
+        }
+        if (buttons.size() == descendantsBefore && view.isClickable() && view.getVisibility() == VISIBLE) {
+            buttons.add(view);
+        }
+    }
+
+    private Drawable createActionButtonGlass(View button) {
+        float density = getResources().getDisplayMetrics().density;
+        float radius = 1000f * density;
+        GlassCapsuleDrawable glass = new GlassCapsuleDrawable(
+                button, new ActionButtonGlassHost(), 0.65f, true, 0.9f);
+        glass.setTintColor(Color.LTGRAY);
+
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadius(radius);
+        return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), glass, mask);
+    }
+
+    private void restoreActionButtonBackground(View button) {
+        if (!originalActionButtonBackgrounds.containsKey(button)) return;
+        button.setBackground(originalActionButtonBackgrounds.remove(button));
+    }
+
+    private void restoreActionButtonBackgrounds() {
+        for (View button : new ArrayList<>(originalActionButtonBackgrounds.keySet())) {
+            restoreActionButtonBackground(button);
+        }
     }
 
     /** Keeps the transparent edge-darkening layer aligned with the Canvas video. */
